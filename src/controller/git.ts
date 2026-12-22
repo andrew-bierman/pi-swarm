@@ -17,7 +17,8 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { inside } from "../paths.ts";
 
@@ -89,6 +90,29 @@ export interface Worktree {
 	gitDir?: string;
 }
 
+/**
+ * Where a member's worktree goes when the policy sets `worktreesDir`: its placeholders filled in
+ * (`{root}` the repository, `{repo}` its folder name, `{run}` the run id, `{member}` the member),
+ * with a leading `~` expanded. Undefined for a template that is not absolute (`./…`, `{repo}/…`):
+ * the caller keeps the run's own folder, so nothing is ever placed by accident.
+ */
+export function resolveWorktreeDir(
+	template: string | undefined,
+	root: string,
+	runId: string,
+	member: string,
+): string | undefined {
+	const t = template?.trim();
+	if (!t) return undefined;
+	if (!(isAbsolute(t) || t === "~" || t.startsWith("~/") || t.startsWith("{root}"))) return undefined;
+	const out = t === "~" ? homedir() : t.startsWith("~/") ? join(homedir(), t.slice(2)) : t;
+	return out
+		.replaceAll("{root}", root)
+		.replaceAll("{repo}", basename(root))
+		.replaceAll("{run}", runId)
+		.replaceAll("{member}", member);
+}
+
 /** Add a worktree on a new branch from the run's base commit. Branch names are unique per run. */
 export async function addWorktree(
 	root: string,
@@ -96,8 +120,10 @@ export async function addWorktree(
 	member: string,
 	branch: string,
 	base: string,
+	dir?: string,
 ): Promise<Worktree> {
-	const path = join(runDir, "worktrees", member);
+	const path = dir ?? join(runDir, "worktrees", member);
+	mkdirSync(dirname(path), { recursive: true });
 	await git(root, "worktree", "add", "-b", branch, path, base);
 	return { member, branch, path, gitDir: await git(path, "rev-parse", "--absolute-git-dir") };
 }
@@ -112,8 +138,10 @@ export async function addScratchWorktree(
 	runDir: string,
 	member: string,
 	base: string,
+	dir?: string,
 ): Promise<Worktree> {
-	const path = join(runDir, "worktrees", member);
+	const path = dir ?? join(runDir, "worktrees", member);
+	mkdirSync(dirname(path), { recursive: true });
 	await git(root, "worktree", "add", "--detach", path, base);
 	return { member, branch: "", path, scratch: true, gitDir: await git(path, "rev-parse", "--absolute-git-dir") };
 }

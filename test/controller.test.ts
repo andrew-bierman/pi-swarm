@@ -12,7 +12,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
 	COORDINATOR_POSTS_PER_TURN,
@@ -969,6 +969,42 @@ describe("SwarmController with real Pi children", () => {
 		const branch = c.plan.members.find((m) => m.id === "worker-1")!.workspace.branch!;
 		expect(branch).toBe(`swarm/${c.runId}/worker-1`);
 		expect(execFileSync("git", ["branch", "--list", branch], { cwd }).toString()).toContain(branch);
+	}, 60_000);
+
+	it("puts members' worktrees in the policy's worktreesDir, and removes them from there", async () => {
+		const cwd = repo();
+		const base = mkdtempSync(join(tmpdir(), "swarm-lanes-"));
+		const c = controller(cwd, {
+			budgetUsd: 0.000001,
+			worktreesDir: join(base, "{repo}.worktrees", "{run}", "{member}"),
+		});
+		await c.start();
+		const worker = join(base, `${basename(cwd)}.worktrees`, c.runId, "worker-1");
+		const verifier = join(base, `${basename(cwd)}.worktrees`, c.runId, "verifier");
+		// Nothing is left in the run's own folder, and each member works where the policy says.
+		expect(existsSync(join(c.runDir, "worktrees"))).toBe(false);
+		expect(readFileSync(join(worker, "README.md"), "utf8")).toBe("hi\n");
+		expect(execFileSync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: worker }).toString().trim()).toBe(
+			`swarm/${c.runId}/worker-1`,
+		);
+		// The verifier's read-only checkout lands there too, detached.
+		expect(() => execFileSync("git", ["symbolic-ref", "-q", "HEAD"], { cwd: verifier, stdio: "pipe" })).toThrow();
+		const results = await c.stop();
+		expect([...results.worktrees.removed].sort()).toEqual([verifier, worker].sort());
+		expect(existsSync(worker)).toBe(false);
+		expect(existsSync(verifier)).toBe(false);
+	}, 60_000);
+
+	it("keeps worktrees in the run's folder when worktreesDir is not absolute, and says so", async () => {
+		const cwd = repo();
+		const c = controller(cwd, { budgetUsd: 0.000001, worktreesDir: "lanes/{member}" });
+		await c.start();
+		expect(existsSync(join(c.runDir, "worktrees", "worker-1", "README.md"))).toBe(true);
+		expect(existsSync(join(cwd, "lanes"))).toBe(false);
+		expect(c.board.entries.some((e) => e.text.includes('worktreesDir "lanes/{member}" is not an absolute path'))).toBe(
+			true,
+		);
+		await c.stop();
 	}, 60_000);
 
 	it("a second run branches from the current main, even after a dirty teardown", async () => {

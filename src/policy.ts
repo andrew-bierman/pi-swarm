@@ -30,6 +30,13 @@ export interface SwarmPolicy {
 	finalMinutes: number;
 	/** When every member is parked and time is left, wake the coordinator with the keep-going section. */
 	keepGoing: boolean;
+	/**
+	 * Where members' worktrees go, instead of the run's own `worktrees/` folder. An absolute path,
+	 * or one starting with `~` or `{root}`, with the placeholders `{root}` (the repository), `{repo}`
+	 * (its folder name), `{run}` (the run id) and `{member}`. A relative template is reported and
+	 * ignored, so nothing is ever placed by accident.
+	 */
+	worktreesDir?: string;
 }
 
 export type WakeOn = "mention" | "thread" | "channel";
@@ -114,6 +121,9 @@ export function applyPolicy(base: SwarmPolicy, raw: unknown, source: string, war
 		} else if (key === "budgetUsd") {
 			if (typeof v === "number" && v > 0) out.budgetUsd = v;
 			else warn(`${source}: budgetUsd must be a positive number`);
+		} else if (key === "worktreesDir") {
+			if (typeof v === "string" && v.trim()) out.worktreesDir = v.trim();
+			else warn(`${source}: worktreesDir must be a non-empty string`);
 		} else if (k !== "$schema") {
 			warn(`${source}: unknown key ${k}`);
 		}

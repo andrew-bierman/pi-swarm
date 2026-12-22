@@ -38,6 +38,7 @@ import {
 	gitWrapper,
 	headSync,
 	repoRoot,
+	resolveWorktreeDir,
 	setAside,
 	snapshotCommit,
 	type Worktree,
@@ -729,13 +730,22 @@ export class SwarmController implements SwarmSource {
 		writeFileSync(join(this.runDir, "tools.json"), JSON.stringify(this.prompts.tools));
 		const socket = await this.server.listen();
 
+		// A worktreesDir that is not absolute is reported once and left out: worktrees stay in the run's folder.
+		const template = this.opts.policy.worktreesDir?.trim();
+		if (template && resolveWorktreeDir(template, this.root, this.runId, "member") === undefined) {
+			const text = `worktreesDir "${template}" is not an absolute path (start it with /, ~/ or {root}): worktrees stay in ${join(this.runDir, "worktrees")}`;
+			this.board.postSync("system", { kind: "system", text });
+			this.opts.onNotice?.(text);
+		}
+
 		const spawned: Member[] = [];
 		try {
 			for (const pm of plan.members.filter(isChildRole)) {
 				let cwd = this.root;
 				let worktree: Worktree | undefined;
+				const dir = template ? resolveWorktreeDir(template, this.root, this.runId, pm.id) : undefined;
 				if (pm.workspace.kind === "worktree") {
-					worktree = await addWorktree(this.root, this.runDir, pm.id, pm.workspace.branch!, this.commit!);
+					worktree = await addWorktree(this.root, this.runDir, pm.id, pm.workspace.branch!, this.commit!, dir);
 					cwd = worktree.path;
 				} else if (pm.workspace.kind === "folder") {
 					cwd = this.folderOf(pm.id);
@@ -743,7 +753,7 @@ export class SwarmController implements SwarmSource {
 				} else if (pm.workspace.kind === "readonly") {
 					// A checkout of its own, never the user's; with nothing to check out, a folder of its own.
 					if (this.commit) {
-						worktree = await addScratchWorktree(this.root, this.runDir, pm.id, this.commit);
+						worktree = await addScratchWorktree(this.root, this.runDir, pm.id, this.commit, dir);
 						cwd = worktree.path;
 					} else {
 						cwd = this.folderOf(pm.id);

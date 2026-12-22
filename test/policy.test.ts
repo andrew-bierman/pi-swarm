@@ -61,6 +61,22 @@ describe("policy", () => {
 		expect(warnings).toHaveLength(3);
 	});
 
+	it("takes a worktreesDir, and reports a bad one", () => {
+		const warnings: string[] = [];
+		const p = applyPolicy(
+			{ ...DEFAULT_POLICY },
+			{ worktreesDir: "  ~/Code/{repo}.worktrees/{run}/{member}  " },
+			"test",
+			(m) => warnings.push(m),
+		);
+		expect(p.worktreesDir).toBe("~/Code/{repo}.worktrees/{run}/{member}");
+		expect(warnings).toEqual([]);
+		const bad: string[] = [];
+		const kept = applyPolicy({ ...DEFAULT_POLICY }, { worktreesDir: "   " }, "test", (m) => bad.push(m));
+		expect(kept.worktreesDir).toBeUndefined();
+		expect(bad).toEqual(["test: worktreesDir must be a non-empty string"]);
+	});
+
 	it("layers the project file over the personal file", () => {
 		const agentDir = mkdtempSync(join(tmpdir(), "swarm-agent-"));
 		const cwd = mkdtempSync(join(tmpdir(), "swarm-cwd-"));
