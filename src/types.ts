@@ -155,6 +155,8 @@ export interface PlanMember {
 	role: MemberRole;
 	workspace: Workspace;
 	brief: string;
+	/** The model this member runs on, when the policy gives its role one; otherwise the plan's. */
+	model?: HostedModel;
 }
 
 export interface SwarmPlan {
@@ -190,6 +192,9 @@ export interface SwarmSnapshot {
 }
 
 export const fullModelId = (m: HostedModel): string => (m.pin ? `${m.model}:${m.pin}` : m.model);
+
+/** A model as one id, for totals and logs: `provider/model[:pin]`. */
+export const modelKey = (m: HostedModel): string => `${m.provider}/${fullModelId(m)}`;
 
 export const totals = (members: readonly MemberView[]): Usage =>
 	members.reduce((acc, m) => addUsage(acc, m.usage), ZERO_USAGE);

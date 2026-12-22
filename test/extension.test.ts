@@ -349,6 +349,40 @@ describe("extension wiring", () => {
 		expect(done.content[0]?.text).toContain("finished (done)");
 	});
 
+	it("swarm_plan gives each role the policy's model, with Pi's registry for its details", async () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "swarm-ext-agent-"));
+		writeFileSync(join(agentDir, "swarm.json"), JSON.stringify({ models: { worker: "minimax/DeepSeek-Flash" } }));
+		const before = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = agentDir;
+		try {
+			const f = fakePi();
+			const registry = {
+				find: (provider: string, id: string) =>
+					provider === "minimax" && id === "DeepSeek-Flash"
+						? { id, provider, contextWindow: 128000, maxTokens: 16000, cost: { input: 0.02, output: 0.08 } }
+						: undefined,
+			};
+			await f.tools
+				.get("swarm_plan")!
+				.execute("1", f.planArgs(), undefined, (u) => f.updates.push(u), { ...f.ctx, modelRegistry: registry });
+			// The card, the Start prompt and the started plan all name the workers' own model.
+			expect(f.card()).toContain("@worker-1, @worker-2 on DeepSeek-Flash · minimax · 128k context");
+			expect(f.selects[0]?.[0]).toContain("@worker-1 on DeepSeek-Flash");
+			const members = f.seen.opts?.plan.members ?? [];
+			expect(members.find((m) => m.id === "worker-1")?.model).toMatchObject({
+				provider: "minimax",
+				model: "DeepSeek-Flash",
+				contextWindow: 128000,
+				price: { input: 0.02, output: 0.08 },
+			});
+			// Everyone else stays on the session's model.
+			expect(members.filter((m) => m.role !== "worker").map((m) => m.model)).toEqual([undefined, undefined, undefined]);
+		} finally {
+			if (before === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = before;
+		}
+	});
+
 	it("a timed swarm tells the coordinator the time left, and swarm_finish needs a blocker to end it early", async () => {
 		const f = fakePi();
 		f.seen.leftMs = 12 * 60_000;

@@ -77,6 +77,45 @@ describe("policy", () => {
 		expect(bad).toEqual(["test: worktreesDir must be a non-empty string"]);
 	});
 
+	it("takes per-role models, and reports what it cannot use", () => {
+		const warnings: string[] = [];
+		const p = applyPolicy(
+			{ ...DEFAULT_POLICY },
+			{
+				models: {
+					worker: "  minimax/DeepSeek-Flash  ",
+					verifier: "minimax/MiniMax-M4",
+					coordinator: "minimax/DeepSeek-Flash",
+					monitor: "minimax/DeepSeek-Flash",
+				},
+			},
+			"test",
+			(m) => warnings.push(m),
+		);
+		expect(p.models).toEqual({ worker: "minimax/DeepSeek-Flash", verifier: "minimax/MiniMax-M4" });
+		expect(warnings).toEqual([
+			"test: models.coordinator has no effect: the coordinator is your own session, on its own model",
+			"test: models.monitor is not a role (coordinator, worker, verifier)",
+		]);
+		const bad: string[] = [];
+		const kept = applyPolicy(
+			{ ...DEFAULT_POLICY },
+			{ models: { worker: "DeepSeek-Flash", verifier: 3 } },
+			"test",
+			(m) => bad.push(m),
+		);
+		expect(kept.models).toBeUndefined();
+		expect(bad).toEqual([
+			'test: models.worker must be a "provider/model" id',
+			'test: models.verifier must be a "provider/model" id',
+		]);
+		const notObject: string[] = [];
+		expect(
+			applyPolicy({ ...DEFAULT_POLICY }, { models: "minimax/MiniMax-M4" }, "x", (m) => notObject.push(m)).models,
+		).toBeUndefined();
+		expect(notObject).toEqual(['x: models must be an object of role → "provider/model"']);
+	});
+
 	it("layers the project file over the personal file", () => {
 		const agentDir = mkdtempSync(join(tmpdir(), "swarm-agent-"));
 		const cwd = mkdtempSync(join(tmpdir(), "swarm-cwd-"));

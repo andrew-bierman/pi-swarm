@@ -214,6 +214,15 @@ beforeAll(async () => {
 							maxTokens: 32768,
 							cost: { input: 0.06, output: 1.96, cacheRead: 0.03, cacheWrite: 0.12 },
 						},
+						{
+							id: "Qwen/Qwen3.8-9B:wafer",
+							name: "Qwen/Qwen3.8-9B:wafer",
+							reasoning: false,
+							input: ["text"],
+							contextWindow: 131072,
+							maxTokens: 8192,
+							cost: { input: 0.02, output: 0.4, cacheRead: 0.01, cacheWrite: 0.04 },
+						},
 					],
 				},
 			},
@@ -1005,6 +1014,59 @@ describe("SwarmController with real Pi children", () => {
 			true,
 		);
 		await c.stop();
+	}, 60_000);
+
+	it("runs each member on the model its plan names, and totals cost per model", async () => {
+		const cwd = repo();
+		const base = plan();
+		const workerModel: HostedModel = {
+			provider: "huggingface",
+			model: "Qwen/Qwen3.8-9B",
+			pin: "wafer",
+			route: "HF router",
+			contextWindow: 131072,
+			maxOutputTokens: 8192,
+			price: { input: 0.02, output: 0.4 },
+		};
+		const from = stub.requests.length;
+		const c = controller(cwd, {}, [], undefined, undefined, {
+			plan: { ...base, members: base.members.map((m) => (m.role === "worker" ? { ...m, model: workerModel } : m)) },
+		});
+		await c.start();
+		await until(() => c.board.entries.some((e) => e.from === "worker-1"), 30_000, "the worker's handoff");
+		await until(() => parked(c, "verifier"), 30_000, "verifier parked");
+		const results = await c.stop();
+		// Each member ran on its own model: the worker on the small one, the verifier on the session's.
+		const asked = (member: string) => [
+			...new Set(
+				stub.requests
+					.slice(from)
+					.filter((r) => r.member === member)
+					.map((r) => r.model),
+			),
+		];
+		expect(asked("worker-1")).toEqual(["Qwen/Qwen3.8-9B:wafer"]);
+		expect(asked("verifier")).toEqual(["Qwen/Qwen3.8-27B:wafer"]);
+		// Totals per model: the worker's tokens and cost under its model, the rest under the session's.
+		expect(Object.keys(results.byModel).sort()).toEqual([
+			"huggingface/Qwen/Qwen3.8-27B:wafer",
+			"huggingface/Qwen/Qwen3.8-9B:wafer",
+		]);
+		expect(results.byModel["huggingface/Qwen/Qwen3.8-9B:wafer"]).toMatchObject({
+			input: results.members["worker-1"]!.input,
+			output: results.members["worker-1"]!.output,
+			costUsd: results.members["worker-1"]!.costUsd,
+		});
+		expect(results.byModel["huggingface/Qwen/Qwen3.8-9B:wafer"]!.costUsd).toBeGreaterThan(0);
+		// members.json and the board's start post name the models too.
+		const members = JSON.parse(readFileSync(join(c.runDir, "members.json"), "utf8")) as { id: string; model: string }[];
+		expect(members.find((m) => m.id === "worker-1")?.model).toBe("huggingface/Qwen/Qwen3.8-9B:wafer");
+		expect(members.find((m) => m.id === "verifier")?.model).toBe("huggingface/Qwen/Qwen3.8-27B:wafer");
+		expect(
+			c.board.entries.some((e) =>
+				e.text.startsWith("started 2 members on Qwen/Qwen3.8-9B:wafer, Qwen/Qwen3.8-27B:wafer"),
+			),
+		).toBe(true);
 	}, 60_000);
 
 	it("a second run branches from the current main, even after a dirty teardown", async () => {

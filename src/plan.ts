@@ -16,6 +16,16 @@ export interface PlanInput {
 	members: { id: string; role: "worker" | "verifier"; brief: string; workspace?: "worktree" | "shared" | "readonly" }[];
 }
 
+/** The policy's `models`: a model id (`provider/model`, or `provider/model:pin` for the HF router) per role. */
+export interface RoleModels {
+	coordinator?: string;
+	worker?: string;
+	verifier?: string;
+}
+
+/** The roles the policy can give a model of their own; the coordinator is the user's own session. */
+export type ModelRole = "worker" | "verifier";
+
 const THINKING = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 /** The session's model as the swarm sees it. An HF router id like `org/model:provider` splits into model and pin. */
@@ -41,6 +51,57 @@ export const slug = (s: string): string =>
 		.replace(/^-+|-+$/g, "")
 		.slice(0, 32) || "swarm";
 
+/**
+ * A `provider/model` id from the policy as a model the swarm can run, or undefined when it is not
+ * one. `find` looks the id up in Pi's model registry, for its context window and price; an id it
+ * does not know is taken at face value, so a model Pi can still resolve at spawn time runs.
+ */
+export function modelFromRef(
+	ref: string,
+	find?: (provider: string, id: string) => SessionModel | undefined,
+): HostedModel | undefined {
+	const t = ref.trim();
+	const slash = t.indexOf("/");
+	if (slash <= 0 || slash === t.length - 1 || /\s/.test(t)) return undefined;
+	const provider = t.slice(0, slash);
+	const rest = t.slice(slash + 1);
+	const colon = rest.lastIndexOf(":");
+	const suffix = colon > 0 ? rest.slice(colon + 1) : "";
+	// Only the HF router pins a provider after the model; elsewhere a colon belongs to the model id.
+	const pinned = provider === "huggingface" && suffix !== "" && !suffix.includes("/");
+	// Pi's registry knows the id as written (a pin included).
+	const known = find?.(provider, rest);
+	return known
+		? hostedModelFrom(known)
+		: {
+				provider,
+				model: pinned ? rest.slice(0, colon) : rest,
+				...(pinned ? { pin: suffix } : {}),
+				route: provider === "huggingface" ? "HF router" : provider,
+				contextWindow: 0,
+				maxOutputTokens: 0,
+				price: { input: 0, output: 0 },
+			};
+}
+
+/**
+ * The policy's per-role models as models the swarm can run, one per role with a usable id. Roles
+ * without one, and the coordinator (the user's own session, on the session's model), are left out.
+ */
+export function roleModels(
+	models: RoleModels | undefined,
+	find?: (provider: string, id: string) => SessionModel | undefined,
+): Partial<Record<ModelRole, HostedModel>> {
+	const out: Partial<Record<ModelRole, HostedModel>> = {};
+	for (const role of ["worker", "verifier"] as const) {
+		const ref = models?.[role];
+		if (!ref) continue;
+		const model = modelFromRef(ref, find);
+		if (model) out[role] = model;
+	}
+	return out;
+}
+
 /** Rough planning estimate: ~60k input and ~8k output tokens per member over a run, at uncached rates. */
 export function estimateCost(model: HostedModel, members: number): number {
 	return (members * (60_000 * model.price.input + 8_000 * model.price.output)) / 1e6;
@@ -50,12 +111,13 @@ export function estimateCost(model: HostedModel, members: number): number {
  * Bind a swarm_plan call to the session's model. With git false (the folder is not in a git
  * repository) every member gets a subfolder of its own, whatever the plan asked for: worktrees need
  * a repository. With snapshot (a repository with no commits) shared members get worktrees: the
- * user's checkout has no history to land work on.
+ * user's checkout has no history to land work on. With models (the policy's per-role models), each
+ * member of that role runs on the model it names instead of the session's.
  */
 export function buildPlan(
 	input: PlanInput,
 	model: HostedModel,
-	opts: { git?: boolean; snapshot?: boolean } = {},
+	opts: { git?: boolean; snapshot?: boolean; models?: Partial<Record<ModelRole, HostedModel>> } = {},
 ): SwarmPlan {
 	const git = opts.git ?? true;
 	const id = slug(input.id || input.goal);
@@ -76,11 +138,13 @@ export function buildPlan(
 		seen.add(mid);
 		const asked = m.workspace ?? (m.role === "verifier" ? "readonly" : "worktree");
 		const kind = !git ? "folder" : opts.snapshot && asked === "shared" ? "worktree" : asked;
+		const own = opts.models?.[m.role];
 		members.push({
 			id: mid,
 			role: m.role,
 			workspace: kind === "worktree" ? { kind, branch: `swarm/${mid}` } : { kind },
 			brief: m.brief.trim(),
+			...(own ? { model: own } : {}),
 		});
 	}
 	if (!members.some((m) => m.role === "worker")) throw new Error("A swarm needs at least one worker");
@@ -90,14 +154,18 @@ export function buildPlan(
 		workspace: { kind: "none" },
 		brief: "Rule-based checks for stalls and missed wakes; no model calls.",
 	});
-	const children = members.filter((m) => m.role === "worker" || m.role === "verifier").length;
+	// The coordinator plus each member at its own model's rates.
+	const estimatedCostUsd = members.reduce(
+		(sum, m) => sum + estimateCost(m.model ?? model, m.role === "monitor" ? 0 : 1),
+		0,
+	);
 	return {
 		id,
 		goal: input.goal.trim(),
 		model,
 		members,
 		boardPath: `.pi/swarms/${id}-…/`,
-		estimatedCostUsd: estimateCost(model, children + 1),
+		estimatedCostUsd,
 		...(git ? {} : { noGit: true }),
 		...(git && opts.snapshot ? { snapshot: true } : {}),
 	};

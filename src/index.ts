@@ -20,6 +20,7 @@ import {
 	type PlanInput,
 	planningPrompt,
 	relativeBriefs,
+	roleModels,
 	type SessionModel,
 } from "./plan.ts";
 import { DEFAULT_POLICY, loadPolicy, type SwarmPolicy } from "./policy.ts";
@@ -660,6 +661,18 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			return { git: root !== undefined, snapshot: root !== undefined && !(await hasCommit(root)) };
 		};
 
+		/**
+		 * The policy's per-role models, looked up in Pi's model registry for their context window and
+		 * price. A registry is optional here (a test's context has none): ids then run as written.
+		 */
+		const modelsFor = (ctx: ExtensionContext) => {
+			const registry = (ctx as Partial<ExtensionContext>).modelRegistry;
+			return roleModels(
+				policy.models,
+				(provider, id) => registry?.find(provider, id) as unknown as SessionModel | undefined,
+			);
+		};
+
 		/** Start a confirmed plan. Returns the message for the coordinator's tool result. */
 		const startLive = async (plan: SwarmPlan, cardId: string, ctx: ExtensionContext): Promise<string> => {
 			const runBase = coordinatorActive ? turnBase : sessionUsage(ctx.sessionManager.getEntries());
@@ -736,11 +749,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				if (planning) planning.called = true;
 				if (!ctx.model) throw new Error("No model is selected");
 				const plan = await repoRelative(
-					buildPlan(
-						params as PlanInput,
-						hostedModelFrom(ctx.model as unknown as SessionModel),
-						await gitState(ctx.cwd),
-					),
+					buildPlan(params as PlanInput, hostedModelFrom(ctx.model as unknown as SessionModel), {
+						...(await gitState(ctx.cwd)),
+						models: modelsFor(ctx),
+					}),
 					ctx,
 				);
 				// The card goes out as a partial result, which Pi draws in this tool's row right away, while
@@ -1127,7 +1139,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			}
 			const approved = await confirmPlan(
 				await repoRelative(
-					buildPlan(input, hostedModelFrom(ctx.model as unknown as SessionModel), await gitState(ctx.cwd)),
+					buildPlan(input, hostedModelFrom(ctx.model as unknown as SessionModel), {
+						...(await gitState(ctx.cwd)),
+						models: modelsFor(ctx),
+					}),
 					ctx,
 				),
 				ctx,

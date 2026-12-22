@@ -91,6 +91,43 @@ describe("screen text", () => {
 		expect(lines[0]).toContain("2 worktrees");
 	});
 
+	it("plan card names each role's own model when the policy gives one", () => {
+		const base = fixturePlan(undefined, HOSTED);
+		const worker: HostedModel = {
+			provider: "huggingface",
+			model: "Qwen/Qwen3.8-9B",
+			pin: "wafer",
+			route: "HF router",
+			contextWindow: 131_072,
+			maxOutputTokens: 8_192,
+			price: { input: 0.02, output: 0.4 },
+		};
+		const plan = {
+			...base,
+			members: base.members.map((m) => (m.role === "worker" ? { ...m, model: worker } : m)),
+		};
+		const text = plain(planLines(plainKit, plan, policy, { expanded: true, started: false }, 148));
+		expect(text).toContain("Qwen/Qwen3.8-27B:wafer · HF router · pinned to wafer for the coordinator · 262k context");
+		expect(text).toContain(
+			"@worker-1, @worker-2 on Qwen/Qwen3.8-9B:wafer · HF router · pinned to wafer · 131k context",
+		);
+		expect(text).toContain("at each member's own rates");
+		expect(startChoices(plan)[0]).toContain("@worker-1 on Qwen/Qwen3.8-9B:wafer");
+		expect(plain(planLines(plainKit, plan, policy, { expanded: false, started: true }, 148))).toContain(
+			"Qwen/Qwen3.8-27B:wafer, Qwen/Qwen3.8-9B:wafer",
+		);
+		// Every width still fits, as the default card does.
+		for (const width of WIDTHS) {
+			for (const line of planLines(ansiKit, plan, policy, { expanded: true, started: false }, width)) {
+				expect(visibleWidth(line), line).toBeLessThanOrEqual(width);
+			}
+		}
+		// Without a policy model, the card is the one the snapshot pins.
+		expect(plain(planLines(plainKit, base, policy, { expanded: true, started: false }, 148))).toContain(
+			"for every member and retry",
+		);
+	});
+
 	it("start choices count members and worktrees, and toggle to a shared checkout", () => {
 		const plan = fixturePlan();
 		expect(startChoices(plan)[0]).toContain("spawns 3 Pi members");

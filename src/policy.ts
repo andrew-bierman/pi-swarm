@@ -37,6 +37,12 @@ export interface SwarmPolicy {
 	 * ignored, so nothing is ever placed by accident.
 	 */
 	worktreesDir?: string;
+	/**
+	 * A model id per role, `provider/model` (or `provider/model:pin` for the HF router), for members
+	 * of that role to run on instead of the session's model: `{ "worker": "minimax/DeepSeek-Flash" }`.
+	 * The coordinator is the user's own session, so `coordinator` is reported and has no effect.
+	 */
+	models?: { coordinator?: string; worker?: string; verifier?: string };
 }
 
 export type WakeOn = "mention" | "thread" | "channel";
@@ -95,6 +101,34 @@ const ENUMS: Partial<Record<keyof SwarmPolicy, readonly string[]>> = {
 	stallTriage: ["shortcut", "auto-open"],
 };
 
+const MODEL_ROLES = ["coordinator", "worker", "verifier"] as const;
+
+/** The policy's `models`: one `provider/model` id per role. Unknown roles and bad ids are reported. */
+function roleModels(
+	base: SwarmPolicy["models"],
+	raw: unknown,
+	source: string,
+	warn: (m: string) => void,
+): SwarmPolicy["models"] {
+	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+		warn(`${source}: models must be an object of role → "provider/model"`);
+		return base;
+	}
+	const out: NonNullable<SwarmPolicy["models"]> = { ...base };
+	for (const [role, id] of Object.entries(raw as Record<string, unknown>)) {
+		if (!MODEL_ROLES.includes(role as (typeof MODEL_ROLES)[number])) {
+			warn(`${source}: models.${role} is not a role (${MODEL_ROLES.join(", ")})`);
+		} else if (typeof id !== "string" || !/^[^/\s]+\/[^/\s]+$/.test(id.trim())) {
+			warn(`${source}: models.${role} must be a "provider/model" id`);
+		} else if (role === "coordinator") {
+			warn(`${source}: models.coordinator has no effect: the coordinator is your own session, on its own model`);
+		} else {
+			out[role as "worker" | "verifier"] = id.trim();
+		}
+	}
+	return Object.keys(out).length ? out : undefined;
+}
+
 /** Merge validated overrides into a policy. Unknown keys and bad values are reported, not applied. */
 export function applyPolicy(base: SwarmPolicy, raw: unknown, source: string, warn: (m: string) => void): SwarmPolicy {
 	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
@@ -124,6 +158,8 @@ export function applyPolicy(base: SwarmPolicy, raw: unknown, source: string, war
 		} else if (key === "worktreesDir") {
 			if (typeof v === "string" && v.trim()) out.worktreesDir = v.trim();
 			else warn(`${source}: worktreesDir must be a non-empty string`);
+		} else if (key === "models") {
+			out.models = roleModels(out.models, v, source, warn);
 		} else if (k !== "$schema") {
 			warn(`${source}: unknown key ${k}`);
 		}

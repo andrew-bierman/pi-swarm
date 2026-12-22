@@ -2,7 +2,7 @@
 
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { SwarmPolicy } from "../policy.ts";
-import { fullModelId, type PlanMember, type SwarmPlan } from "../types.ts";
+import { fullModelId, type HostedModel, modelKey, type PlanMember, type SwarmPlan } from "../types.ts";
 import { cell, clip, type RenderKit, tokens, usd } from "./format.ts";
 import { routeLabel } from "./model.ts";
 
@@ -56,13 +56,22 @@ export function planLines(
 	const title =
 		t.fg("toolTitle", t.bold("swarm_plan ")) + t.fg("accent", plan.id) + t.fg("muted", ` · ${memberCount(plan)}`);
 	const worktrees = plan.members.filter((m) => m.workspace.kind === "worktree").length;
+	// Members the policy gave a model of their own, by model, with the members on it.
+	const own = new Map<string, { model: HostedModel; ids: string[] }>();
+	for (const pm of plan.members) {
+		if (!pm.model || pm.model === plan.model) continue;
+		const key = modelKey(pm.model);
+		const group = own.get(key) ?? { model: pm.model, ids: [] };
+		group.ids.push(`@${pm.id}`);
+		own.set(key, group);
+	}
 	if (opts.started && !opts.expanded) {
 		return [
 			clip(
 				title +
 					t.fg(
 						"muted",
-						` · ${fullModelId(plan.model)} · ${worktrees ? `${worktrees} worktrees` : plan.noGit ? "own subfolders, no git" : "shared checkout"}`,
+						` · ${[plan.model, ...[...own.values()].map((g) => g.model)].map(fullModelId).join(", ")} · ${worktrees ? `${worktrees} worktrees` : plan.noGit ? "own subfolders, no git" : "shared checkout"}`,
 					) +
 					t.fg("dim", " (ctrl+o to expand)"),
 				width,
@@ -79,8 +88,22 @@ export function planLines(
 	lines.push(
 		label("model") +
 			fullModelId(m) +
-			t.fg("muted", ` · ${routeLabel(m)} for every member and retry · ${tokens(m.contextWindow)} context`),
+			t.fg(
+				"muted",
+				` · ${routeLabel(m)} for ${own.size ? "the coordinator" : "every member and retry"} · ${tokens(m.contextWindow)} context`,
+			),
 	);
+	for (const { model, ids } of own.values()) {
+		lines.push(
+			" ".repeat(11) +
+				t.fg("muted", `${ids.join(", ")} on `) +
+				fullModelId(model) +
+				t.fg(
+					"muted",
+					` · ${routeLabel(model)}${model.contextWindow ? ` · ${tokens(model.contextWindow)} context` : ""}`,
+				),
+		);
+	}
 	const shared = plan.members.some((x) => x.workspace.kind === "shared");
 	lines.push(
 		plan.noGit
@@ -97,7 +120,12 @@ export function planLines(
 		lines.push(
 			label("cost") +
 				`about ${usd(plan.estimatedCostUsd)}` +
-				t.fg("muted", ` at ${m.pin ?? "router"} rates ($${m.price.input} / $${m.price.output} per M in / out)${cap}`),
+				t.fg(
+					"muted",
+					own.size
+						? ` at each member's own rates${cap}`
+						: ` at ${m.pin ?? "router"} rates ($${m.price.input} / $${m.price.output} per M in / out)${cap}`,
+				),
 		);
 	}
 	lines.push("");
@@ -127,8 +155,9 @@ export function startChoices(plan: SwarmPlan): string[] {
 	const spawned = plan.members.filter((m) => m.role === "worker" || m.role === "verifier").length;
 	const worktrees = plan.members.filter((m) => m.workspace.kind === "worktree").length;
 	const shared = plan.members.some((m) => m.workspace.kind === "shared");
+	const own = plan.members.filter((m) => m.model && m.model !== plan.model);
 	return [
-		`Start  · spawns ${spawned} Pi members (pi --mode rpc) on ${fullModelId(plan.model)}${worktrees ? `, creates ${worktrees} worktrees` : ""}`,
+		`Start  · spawns ${spawned} Pi members (pi --mode rpc) on ${fullModelId(plan.model)}${own.map((m) => `, @${m.id} on ${fullModelId(m.model!)}`).join("")}${worktrees ? `, creates ${worktrees} worktrees` : ""}`,
 		"Edit a brief",
 		// Without git there are no worktrees to switch from; without a commit, no checkout to share.
 		...(plan.noGit || plan.snapshot

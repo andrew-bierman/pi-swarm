@@ -14,9 +14,11 @@ import {
 	addUsage,
 	type BoardEntry,
 	fullModelId,
+	type HostedModel,
 	type MemberId,
 	type MemberState,
 	type MemberView,
+	modelKey,
 	type PlanMember,
 	type StallReport,
 	type SwarmPlan,
@@ -149,6 +151,8 @@ export interface RunResults {
 	branch: { name: string; commit?: string };
 	prompts: { sources: string[]; hash: string };
 	totals: Usage;
+	/** Token and cost totals per model the run used (`provider/model`), members and coordinator together. */
+	byModel: Record<string, Usage>;
 	posts: number;
 	stalls: { member: MemberId; rules: string[]; at: string; alertSeq: number }[];
 	worktrees: { removed: string[]; kept: { path: string; reason: string }[] };
@@ -811,9 +815,10 @@ export class SwarmController implements SwarmSource {
 			this.board.postSync("coordinator", { to: [pm.id], kind: "brief", text: pm.brief });
 		}
 		const trees = spawned.filter((m) => m.worktree).map((m) => m.worktree!.branch);
+		const models = [...new Set(spawned.map((m) => fullModelId(m.plan.model ?? plan.model)))];
 		this.board.postSync("system", {
 			kind: "system",
-			text: `started ${spawned.length} members on ${fullModelId(plan.model)} · ${trees.length ? `worktrees ${trees.join(", ")}` : this.noGit ? `no git repo: members work in their own subfolders of ${join(this.runDir, "folders")}` : "shared checkout"}`,
+			text: `started ${spawned.length} members on ${models.join(", ")} · ${trees.length ? `worktrees ${trees.join(", ")}` : this.noGit ? `no git repo: members work in their own subfolders of ${join(this.runDir, "folders")}` : "shared checkout"}`,
 		});
 		const every = this.opts.monitorIntervalMs ?? 30_000;
 		this.monitorTimer = setInterval(() => this.runMonitor(), every);
@@ -860,6 +865,8 @@ export class SwarmController implements SwarmSource {
 	private async spawnChild(m: Member, socket: string): Promise<void> {
 		const plan = this.plan;
 		const pi = typeof this.opts.pi === "function" ? this.opts.pi(m.plan) : this.opts.pi;
+		// A member whose role the policy gave a model of its own runs on that one.
+		const model = m.plan.model ?? plan.model;
 		const args = [
 			...pi.args,
 			"--mode",
@@ -871,9 +878,9 @@ export class SwarmController implements SwarmSource {
 			"-e",
 			this.opts.memberExtension,
 			"--provider",
-			plan.model.provider,
+			model.provider,
 			"--model",
-			fullModelId(plan.model),
+			fullModelId(model),
 			"--session-dir",
 			m.sessionDir,
 			"--append-system-prompt",
@@ -1074,6 +1081,7 @@ export class SwarmController implements SwarmSource {
 			this.results.totals = totals(
 				Object.values(this.results.members).map((u) => ({ usage: u }) as unknown as MemberView),
 			);
+			this.results.byModel = this.byModel();
 			this.board.writeJson("results.json", this.results);
 		}
 		this.emit();
@@ -2035,6 +2043,7 @@ export class SwarmController implements SwarmSource {
 				state: m.state,
 				cwd: m.cwd,
 				branch: m.worktree?.branch,
+				model: modelKey(m.plan.model ?? this.plan.model),
 				sessionDir: m.sessionDir,
 				usage: m.usage,
 				wakes: m.wakes,
@@ -2042,6 +2051,18 @@ export class SwarmController implements SwarmSource {
 				toolErrors: m.toolErrors,
 			})),
 		);
+	}
+
+	/** Token and cost totals per model the run used, the coordinator's session model included. */
+	private byModel(): Record<string, Usage> {
+		const out: Record<string, Usage> = {};
+		const charge = (model: HostedModel, usage: Usage) => {
+			const key = modelKey(model);
+			out[key] = out[key] ? addUsage(out[key]!, usage) : { ...usage };
+		};
+		for (const m of this.members.values()) charge(m.plan.model ?? this.plan.model, m.usage);
+		charge(this.plan.model, this.coordinator());
+		return out;
 	}
 
 	private writeResults(
@@ -2088,6 +2109,7 @@ export class SwarmController implements SwarmSource {
 			policy: this.opts.policy,
 			members,
 			totals: totals(Object.values(members).map((u) => ({ usage: u }) as unknown as MemberView)),
+			byModel: this.byModel(),
 			posts: this.board.entries.length,
 			silent,
 			branch: { name: this.branch, ...(this.branchHead ? { commit: this.branchHead } : {}) },

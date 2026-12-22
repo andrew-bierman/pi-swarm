@@ -22,6 +22,8 @@ export interface StubRequest {
 	system: string;
 	tools: { name: string; description: string }[];
 	member: string;
+	/** The model id the caller asked for, to tell which model a member ran on. */
+	model?: string;
 	/** Index of this turn for the member: user messages seen so far, minus one. */
 	turn: number;
 	/** Tool results since the turn's prompt. */
@@ -73,6 +75,7 @@ export class StubModel {
 						description: t.function?.description ?? "",
 					})),
 					member,
+					model: json.model,
 					turn: Math.max(0, users.length - 1),
 					step,
 					round,
