@@ -15,10 +15,10 @@ const env = {
 };
 const git = (cwd: string, ...a: string[]) =>
 	execFileSync("git", ["-c", "protocol.file.allow=always", ...a], { cwd, encoding: "utf8", env }).trim();
-/** The branch checked out, or undefined when HEAD is detached. */
+/** The branch checked out, or undefined when HEAD is detached (`-q`: git says nothing for a detached HEAD). */
 const branchOf = (root: string) => {
 	try {
-		return git(root, "symbolic-ref", "--short", "HEAD");
+		return git(root, "symbolic-ref", "-q", "--short", "HEAD");
 	} catch {
 		return undefined;
 	}
