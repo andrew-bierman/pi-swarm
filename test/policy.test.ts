@@ -15,6 +15,7 @@ describe("policy", () => {
 			warnMinutes: 10,
 			finalMinutes: 3,
 			keepGoing: false,
+			autoStart: false,
 		});
 	});
 
@@ -114,6 +115,16 @@ describe("policy", () => {
 			applyPolicy({ ...DEFAULT_POLICY }, { models: "minimax/MiniMax-M4" }, "x", (m) => notObject.push(m)).models,
 		).toBeUndefined();
 		expect(notObject).toEqual(['x: models must be an object of role → "provider/model"']);
+	});
+
+	it("takes autoStart, and reports what is not a boolean", () => {
+		const warnings: string[] = [];
+		const p = applyPolicy({ ...DEFAULT_POLICY }, { autoStart: true }, "test", (m) => warnings.push(m));
+		expect(p.autoStart).toBe(true);
+		expect(warnings).toEqual([]);
+		const kept = applyPolicy({ ...DEFAULT_POLICY }, { autoStart: "yes" }, "test", (m) => warnings.push(m));
+		expect(kept.autoStart).toBe(false);
+		expect(warnings).toEqual(["test: autoStart must be true or false"]);
 	});
 
 	it("layers the project file over the personal file", () => {

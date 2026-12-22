@@ -31,6 +31,12 @@ export interface SwarmPolicy {
 	/** When every member is parked and time is left, wake the coordinator with the keep-going section. */
 	keepGoing: boolean;
 	/**
+	 * Plan and start without the approval dialog. In a session with no dialog-capable UI (`pi -p`),
+	 * where there is no `/swarm` to run, the first prompt is taken as the swarm's goal, the session
+	 * holds its turn open while the swarm runs, and a failure to start exits non-zero.
+	 */
+	autoStart: boolean;
+	/**
 	 * Where members' worktrees go, instead of the run's own `worktrees/` folder. An absolute path,
 	 * or one starting with `~` or `{root}`, with the placeholders `{root}` (the repository), `{repo}`
 	 * (its folder name), `{run}` (the run id) and `{member}`. A relative template is reported and
@@ -70,6 +76,7 @@ export const DEFAULT_POLICY: Readonly<SwarmPolicy> = Object.freeze({
 	warnMinutes: 10,
 	finalMinutes: 3,
 	keepGoing: false,
+	autoStart: false,
 });
 
 const WAKE_ON: readonly WakeOn[] = ["mention", "thread", "channel"];
@@ -152,6 +159,9 @@ export function applyPolicy(base: SwarmPolicy, raw: unknown, source: string, war
 		} else if (key === "keepGoing") {
 			if (typeof v === "boolean") out.keepGoing = v;
 			else warn(`${source}: keepGoing must be true or false`);
+		} else if (key === "autoStart") {
+			if (typeof v === "boolean") out.autoStart = v;
+			else warn(`${source}: autoStart must be true or false`);
 		} else if (key === "budgetUsd") {
 			if (typeof v === "number" && v > 0) out.budgetUsd = v;
 			else warn(`${source}: budgetUsd must be a positive number`);
