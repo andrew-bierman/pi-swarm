@@ -62,25 +62,36 @@ describe("policy", () => {
 	});
 
 	it("layers the project file over the personal file", () => {
-		const home = mkdtempSync(join(tmpdir(), "swarm-home-"));
+		const agentDir = mkdtempSync(join(tmpdir(), "swarm-agent-"));
 		const cwd = mkdtempSync(join(tmpdir(), "swarm-cwd-"));
-		mkdirSync(join(home, ".pi", "agent"), { recursive: true });
 		mkdirSync(join(cwd, ".pi"), { recursive: true });
-		writeFileSync(
-			join(home, ".pi", "agent", "swarm.json"),
-			JSON.stringify({ merge: "coordinator", maxActiveTurns: 3 }),
-		);
+		writeFileSync(join(agentDir, "swarm.json"), JSON.stringify({ merge: "coordinator", maxActiveTurns: 3 }));
 		writeFileSync(join(cwd, ".pi", "swarm.json"), JSON.stringify({ userPosts: "direct", maxActiveTurns: 4 }));
-		const p = loadPolicy(cwd, () => {}, home);
+		const p = loadPolicy(cwd, () => {}, agentDir);
 		expect(p).toMatchObject({ merge: "coordinator", userPosts: "direct", maxActiveTurns: 4 });
 	});
 
+	it("reads the personal file from the active agent dir, not ~/.pi/agent", () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "swarm-agent-"));
+		const cwd = mkdtempSync(join(tmpdir(), "swarm-cwd-"));
+		writeFileSync(join(agentDir, "swarm.json"), JSON.stringify({ merge: "coordinator" }));
+		const before = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = agentDir;
+		try {
+			expect(loadPolicy(cwd)).toMatchObject({ merge: "coordinator" });
+		} finally {
+			if (before === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = before;
+		}
+	});
+
 	it("survives malformed JSON", () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "swarm-agent-"));
 		const cwd = mkdtempSync(join(tmpdir(), "swarm-cwd-"));
 		mkdirSync(join(cwd, ".pi"), { recursive: true });
 		writeFileSync(join(cwd, ".pi", "swarm.json"), "{nope");
 		const warnings: string[] = [];
-		expect(loadPolicy(cwd, (m) => warnings.push(m), cwd)).toEqual(DEFAULT_POLICY);
+		expect(loadPolicy(cwd, (m) => warnings.push(m), agentDir)).toEqual(DEFAULT_POLICY);
 		expect(warnings).toHaveLength(1);
 	});
 });

@@ -1,8 +1,8 @@
 // Product decisions, kept in one place so they are easy to change.
-// Override any field in `~/.pi/agent/swarm.json` (personal) or `.pi/swarm.json` (project).
+// Override any field in `<agent dir>/swarm.json` (personal) or `.pi/swarm.json` (project).
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 export interface SwarmPolicy {
 	/**
@@ -121,9 +121,13 @@ export function applyPolicy(base: SwarmPolicy, raw: unknown, source: string, war
 	return out;
 }
 
-export function loadPolicy(cwd: string, warn: (m: string) => void = () => {}, home = homedir()): SwarmPolicy {
+/**
+ * The policy for `cwd`: the personal file in the active agent dir (`--agent-dir` or
+ * `PI_CODING_AGENT_DIR`, else `~/.pi/agent`), then the project's `.pi/swarm.json` over it.
+ */
+export function loadPolicy(cwd: string, warn: (m: string) => void = () => {}, agentDir = getAgentDir()): SwarmPolicy {
 	let policy: SwarmPolicy = { ...DEFAULT_POLICY, board: { ...DEFAULT_POLICY.board } };
-	for (const file of [join(home, ".pi", "agent", "swarm.json"), join(cwd, ".pi", "swarm.json")]) {
+	for (const file of [join(agentDir, "swarm.json"), join(cwd, ".pi", "swarm.json")]) {
 		let text: string;
 		try {
 			text = readFileSync(file, "utf8");
