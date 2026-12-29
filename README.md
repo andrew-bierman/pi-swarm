@@ -57,6 +57,7 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 - [Quickstart](docs/quickstart-llama-cpp-mac.md): a first swarm on a 32 GB Mac in four steps.
 - [llama.cpp guide](docs/llama-cpp.md): the model, its memory use, checking the server, troubleshooting and teardown.
 - [SWARM.md and settings](docs/swarm-md.md): the members' prompts, and settings such as turns at once, a budget or a time limit.
+- [Architecture and protocol](docs/architecture.md): process topology, local IPC wire protocol, wait/wake state machine, and workspace isolation.
 
 ## Development
 
