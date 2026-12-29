@@ -31,6 +31,7 @@ export class RpcChild {
 	private stderr = "";
 	exited = false;
 	private exitPromise: Promise<void> = Promise.resolve();
+	private stopPromise: Promise<void> | undefined;
 
 	constructor(private opts: RpcChildOptions) {}
 
@@ -79,10 +80,15 @@ export class RpcChild {
 		proc.stdout.on("data", (chunk: string) => {
 			buf += chunk;
 			for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
-				const line = buf.slice(0, i).trim();
+				const line = buf.slice(0, i).replace(/\r$/, "").trim();
 				buf = buf.slice(i + 1);
 				if (line) this.dispatch(line);
 			}
+		});
+		proc.stdout.on("end", () => {
+			const line = buf.replace(/\r$/, "").trim();
+			buf = "";
+			if (line) this.dispatch(line);
 		});
 	}
 
@@ -107,15 +113,25 @@ export class RpcChild {
 
 	send<T = unknown>(cmd: { type: string; [k: string]: unknown }): Promise<T> {
 		const proc = this.proc;
-		if (!proc || this.exited) return Promise.reject(new Error("pi is not running"));
+		if (!proc || this.exited || proc.stdin.destroyed || !proc.stdin.writable) {
+			return Promise.reject(new Error("pi is not running"));
+		}
 		const id = `c${++this.seq}`;
 		return new Promise<T>((res, rej) => {
 			const timer = setTimeout(() => {
 				this.pending.delete(id);
 				rej(new Error(`${cmd.type} timed out`));
 			}, this.opts.timeoutMs ?? 30_000);
+			timer.unref?.();
 			this.pending.set(id, { res: res as (d: unknown) => void, rej, timer });
-			proc.stdin.write(`${JSON.stringify({ ...cmd, id })}\n`);
+			proc.stdin.write(`${JSON.stringify({ ...cmd, id })}\n`, (err) => {
+				if (!err) return;
+				const p = this.pending.get(id);
+				if (!p) return;
+				this.pending.delete(id);
+				clearTimeout(p.timer);
+				p.rej(err);
+			});
 		});
 	}
 
@@ -139,11 +155,24 @@ export class RpcChild {
 	async stop(graceMs = 5000): Promise<void> {
 		const proc = this.proc;
 		if (!proc || this.exited) return;
-		proc.stdin.end();
-		proc.kill("SIGTERM");
-		const t = setTimeout(() => proc.kill("SIGKILL"), graceMs);
-		await this.exitPromise;
-		clearTimeout(t);
+		this.stopPromise ??= (async () => {
+			try {
+				proc.stdin.end();
+			} catch {}
+			try {
+				proc.kill("SIGTERM");
+			} catch {}
+			const t = setTimeout(() => {
+				if (this.exited) return;
+				try {
+					proc.kill("SIGKILL");
+				} catch {}
+			}, graceMs);
+			t.unref?.();
+			await this.exitPromise;
+			clearTimeout(t);
+		})();
+		await this.stopPromise;
 	}
 
 	recentStderr(): string {

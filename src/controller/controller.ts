@@ -107,6 +107,8 @@ interface Member {
 	generation: number;
 	queued: boolean;
 	turnActive: boolean;
+	/** True once `swarm_wait` returned `{ parked: true }` in the current turn. */
+	parkedThisTurn: boolean;
 	stopping: boolean;
 	usage: Usage;
 	baseUsage: Usage;
@@ -760,6 +762,7 @@ export class SwarmController implements SwarmSource {
 					generation: 1,
 					queued: false,
 					turnActive: false,
+					parkedThisTurn: false,
 					stopping: false,
 					usage: ZERO,
 					baseUsage: ZERO,
@@ -966,6 +969,7 @@ export class SwarmController implements SwarmSource {
 			const note = this.checkoutNote(await this.followTeam(m, `wait-${m.wakes}-`));
 			return note ? { parked: false, unread: entries, note } : { parked: false, unread: entries };
 		}
+		m.parkedThisTurn = true;
 		m.activity = req.reason ? `parked · ${req.reason}` : "parked until an @mention";
 		return { parked: true, unread: [] };
 	};
@@ -1513,7 +1517,9 @@ export class SwarmController implements SwarmSource {
 	}
 
 	private async startTurn(m: Member): Promise<void> {
+		const gen = m.generation;
 		m.turnActive = true;
+		m.parkedThisTurn = false;
 		m.wakes++;
 		m.turns++;
 		m.state = "working";
@@ -1524,12 +1530,25 @@ export class SwarmController implements SwarmSource {
 		this.emit();
 		try {
 			const latest = await this.followTeam(m);
-			const r = await m.child!.prompt(this.wakeMessage(m, latest), false);
-			if (r.disposition === "handled") m.turnActive = false;
+			if (m.generation !== gen || m.stopping || !m.child || m.child.exited || this.ended) {
+				if (m.generation === gen) m.turnActive = false;
+				this.pump();
+				this.emit();
+				return;
+			}
+			const r = await m.child.prompt(this.wakeMessage(m, latest), false);
+			if (m.generation === gen && r.disposition === "handled") {
+				m.turnActive = false;
+				if (!m.stopping && !m.child.exited) m.state = "waiting";
+			}
 		} catch (err) {
-			m.turnActive = false;
-			m.state = "waiting";
-			m.activity = `wake failed: ${(err as Error).message}`;
+			if (m.generation === gen) {
+				m.turnActive = false;
+				if (!m.stopping && !m.child?.exited) {
+					m.state = "waiting";
+					m.activity = `wake failed: ${(err as Error).message}`;
+				}
+			}
 		}
 		this.pump();
 		this.emit();
@@ -1583,29 +1602,36 @@ export class SwarmController implements SwarmSource {
 	}
 
 	private async onSettled(m: Member, aborted: boolean): Promise<void> {
+		const gen = m.generation;
+		const turnError = m.lastError;
+		const parkedCleanly = m.parkedThisTurn;
+		const cursorAtTurn = m.cursorAtTurn;
 		m.turnActive = false;
 		m.state = m.stopping ? "stopped" : "waiting";
 		if (aborted && !m.stopping) m.activity = "aborted";
 		else if (!m.activity.startsWith("parked")) m.activity = "parked";
 		try {
 			const s = await m.child!.stats();
+			if (m.generation !== gen) return;
 			const before = m.usage.costUsd;
 			m.usage = addUsage(m.baseUsage, { ...s.tokens, costUsd: s.cost });
 			this.maxTurnCost = Math.max(this.maxTurnCost, m.usage.costUsd - before);
 			m.contextTokens = s.contextUsage?.tokens ?? m.contextTokens;
 		} catch {
+			if (m.generation !== gen) return;
 			// The child may be exiting; keep the last numbers.
 		}
-		if (m.lastError) {
-			m.activity = `error: ${m.lastError.split("\n")[0]!.slice(0, 80)}`;
+		if (turnError) {
+			if (!m.turnActive && !m.stopping) m.activity = `error: ${turnError.split("\n")[0]!.slice(0, 80)}`;
 			m.toolErrors++;
 		}
 		this.writeMembers();
 		this.endIfBudgetHeld();
-		// A post that raced with parking still gets its wake, but only after a turn that read the
-		// board: a turn that failed before reading is left to the monitor's slower retry.
-		const progressed = (this.board.cursors.get(m.plan.id) ?? 0) > m.cursorAtTurn;
-		if (!m.stopping && progressed && this.board.unreadFor(m.plan.id).length) this.wake(m.plan.id);
+		// A post that raced with parking still gets its wake, after a turn that read the board or
+		// parked cleanly via swarm_wait: a turn that failed before reading is left to the monitor's retry.
+		const progressed =
+			(this.board.cursors.get(m.plan.id) ?? 0) > cursorAtTurn || (parkedCleanly && !turnError && !aborted);
+		if (!m.stopping && !m.turnActive && progressed && this.board.unreadFor(m.plan.id).length) this.wake(m.plan.id);
 		this.pump();
 		if (this.wakeWhenIdle && !this.ended && [...this.members.values()].every((x) => !x.turnActive && !x.queued)) {
 			this.wakeWhenIdle = false;
@@ -1742,15 +1768,18 @@ export class SwarmController implements SwarmSource {
 
 	/** Abort and replace a member with a fresh session from its brief and the board. Worktree kept. */
 	async replace(id: MemberId): Promise<string> {
+		if (this.ended || this.phase === "stopped" || this.phase === "done") return "The swarm has already stopped";
 		const m = this.members.get(id);
 		if (!m) return `@${id} is not a member`;
 		m.stopping = true;
 		await m.child?.stop(3000);
+		if (this.ended || this.phase === "stopped" || this.phase === "done") return "The swarm stopped while replacing";
 		m.baseUsage = m.usage;
 		m.generation++;
 		m.stopping = false;
 		m.queued = false;
 		m.turnActive = false;
+		m.parkedThisTurn = false;
 		m.failedCalls = [];
 		m.sessionDir = join(this.runDir, "sessions", `${id}-${m.generation}`);
 		await this.spawnChild(m, this.server.path);
@@ -1795,9 +1824,9 @@ export class SwarmController implements SwarmSource {
 		const unmet: Unmet[] = [];
 		// A member that has just posted is often still ending its turn (parking): give turns in
 		// progress the grace period to settle before counting them.
-		const end = Date.now() + graceMs;
+		const end = performance.now() + graceMs;
 		const settling = () => [...this.members.values()].some((m) => m.turnActive || m.queued);
-		while (settling() && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
+		while (settling() && performance.now() < end) await new Promise((r) => setTimeout(r, 100));
 		const busy = [...this.members.values()].filter((m) => m.turnActive || m.queued).map((m) => `@${m.plan.id}`);
 		if (busy.length)
 			unmet.push({
@@ -1955,8 +1984,8 @@ export class SwarmController implements SwarmSource {
 				to: [],
 				text: `Finishing: waiting up to ${Math.round(grace / 1000)}s for ${working.map((m) => `@${m.plan.id}`).join(", ")} to end ${working.length === 1 ? "its turn" : "their turns"}.`,
 			});
-			const end = Date.now() + grace;
-			while (Date.now() < end && ms.some((m) => m.turnActive)) await new Promise((r) => setTimeout(r, 100));
+			const end = performance.now() + grace;
+			while (performance.now() < end && ms.some((m) => m.turnActive)) await new Promise((r) => setTimeout(r, 100));
 		}
 		await Promise.allSettled(ms.map(async (m) => (m.turnActive ? m.child?.abort() : undefined)));
 		await Promise.allSettled(ms.map((m) => m.child?.stop(3000)));
