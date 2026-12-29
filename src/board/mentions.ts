@@ -2,9 +2,9 @@
 // so `@pytest.fixture` in a snippet or an unknown @name never wakes anyone.
 import type { MemberId } from "../types.ts";
 
-const FENCED = /```[\s\S]*?(```|$)/g;
-const INLINE = /`[^`\n]*`/g;
-const MENTION = /(^|[^\w@./-])@([a-z][\w-]*)/gi;
+const FENCED = /(`{3,}|~{3,})[\s\S]*?(?:\1|$)/g;
+const INLINE = /(`+)[^\n]*?\1/g;
+const MENTION = /(^|[^\w@./-])@([a-z0-9][\w-]*)/gi;
 
 /** Roster members mentioned in `text`, in order of first mention, without duplicates. */
 export function parseMentions(text: string, roster: readonly MemberId[]): MemberId[] {
