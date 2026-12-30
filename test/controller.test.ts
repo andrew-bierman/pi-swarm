@@ -422,8 +422,12 @@ describe("SwarmController with real Pi children", () => {
 		const from = stub.requests.length;
 		const mine = () => stub.requests.slice(from);
 		const outside = join(tmpdir(), `swarm-escape-${process.pid}-${Date.now()}.txt`);
-		// A git command the guardrail cannot see (run by another program) still acts on the worker's own checkout.
-		const hidden = `'${process.execPath}' -e 'process.chdir(process.argv[1]); require("child_process").execFileSync("git", ["checkout", "-q", "-b", "hidden-branch"])' '${cwd}'`;
+		// A git command the guardrail cannot see (run by another program) still acts on the worker's own
+		// checkout, and the run's git hooks refuse it a ref outside the run.
+		const unseen = (...args: string[]) =>
+			`'${process.execPath}' -e 'process.chdir(process.argv[1]); require("child_process").execFileSync("git", ${JSON.stringify(args)})' '${cwd}'`;
+		const inRun = c.branch.replace(/main$/, "hidden-branch");
+		const hidden = `${unseen("update-ref", "refs/remotes/origin/main", "HEAD")}; ${unseen("checkout", "-q", "-b", "escaped")}; ${unseen("checkout", "-q", "-b", inRun)}`;
 		const worker = [
 			`cd ${cwd} && git checkout -q -b temp-main`,
 			`echo x > ${outside}`,
@@ -459,7 +463,9 @@ describe("SwarmController with real Pi children", () => {
 			const g = (dir: string, ...a: string[]) => execFileSync("git", a, { cwd: dir, encoding: "utf8" }).trim();
 			expect(g(cwd, "show", `${c.branch}:reader.py`)).toBe("x = 1");
 			// The hidden git command switched the worker's own checkout, not the user's.
-			expect(g(join(c.runDir, "worktrees", "worker-1"), "symbolic-ref", "--short", "HEAD")).toBe("hidden-branch");
+			expect(g(join(c.runDir, "worktrees", "worker-1"), "symbolic-ref", "--short", "HEAD")).toBe(inRun);
+			expect(resultOf("worker-1", 2)).toMatch(/pi-swarm: refused: refs\/remotes\/origin\/main/);
+			expect(g(cwd, "for-each-ref", "--format=%(refname)", "refs/remotes", "refs/heads/escaped")).toBe("");
 			expect(() => g(join(c.runDir, "worktrees", "verifier"), "symbolic-ref", "-q", "HEAD")).toThrow();
 			expect(g(cwd, "symbolic-ref", "--short", "HEAD")).toBe("main");
 			expect(g(cwd, "status", "--porcelain")).toBe("");
@@ -467,9 +473,8 @@ describe("SwarmController with real Pi children", () => {
 			hook = undefined;
 			results = await c.stop();
 		}
-		// The user's checkout did not move. The hidden command's branch is in the repository the
-		// worktrees share, outside the run's namespace, so the end-of-run check names it.
-		expect(results?.checkout?.changes).toEqual(["branches, tags or the stash changed: hidden-branch (new)"]);
+		// The user's checkout did not move, and nothing outside the run's namespace changed.
+		expect(results?.checkout?.changes ?? []).toEqual([]);
 	}, 120_000);
 
 	// A real Qwen3.5-9B run: the verifier tried the team branch as a folder, new branches and a

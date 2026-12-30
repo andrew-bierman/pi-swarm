@@ -65,7 +65,8 @@ const script: Script = (r) => {
 		return {
 			tool: "bash",
 			args: {
-				command: `printf 'x = 1\\n' > reader.py && git add reader.py && git commit -qm reader && git push -q . HEAD:${branch}`,
+				// A script, which the guard does not read: the run's git hooks refuse what it writes.
+				command: `printf 'git update-ref refs/remotes/origin/main HEAD\\ngit fetch -q . HEAD:refs/remotes/origin/main\\ngit tag escaped\\ngit push -q . HEAD:refs/heads/other\\n' > "$TMPDIR/s.sh"; sh "$TMPDIR/s.sh"; printf 'x = 1\\n' > reader.py && git add reader.py && git commit -qm reader && git push -q . HEAD:${branch}`,
 			},
 		};
 	}
@@ -207,6 +208,9 @@ describe.each(LAUNCHES)("end to end in real Pi (%s)", (_name, launch) => {
 			expect(stub.count("verifier")).toBe(4);
 			// The coordinator planned (2 requests) and finished after the verifier's mention (2 requests).
 			expect(stub.count("coordinator")).toBe(4);
+			// The worker landed on the team branch, and its script wrote no other ref.
+			const refs = execFileSync("git", ["for-each-ref", "--format=%(refname)"], { cwd, encoding: "utf8" });
+			expect(refs.split("\n").filter((l) => l && !l.startsWith("refs/heads/swarm/"))).toEqual(["refs/heads/main"]);
 			// Exact cost: every stub reply has 1000 prompt tokens (400 cache reads, 100 cache writes, 500
 			// uncached) and 100 out, at $0.06 / $0.03 / $0.12 / $1.96 per M = $0.00025.
 			// The coordinator's planning turn and the turn that called swarm_finish (whose last reply

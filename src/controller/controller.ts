@@ -3,7 +3,7 @@
 // The coordinator is the user's own Pi session; its mentions are handed to the extension.
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { type BoardHandler, BoardServer } from "../board/socket.ts";
 import { LocalBoard } from "../board/store.ts";
 import { formatEntry } from "../member.ts";
@@ -46,6 +46,7 @@ import {
 	snapshotCommit,
 	type Worktree,
 } from "./git.ts";
+import { gitHooks, hookConfig } from "./hooks.ts";
 import { checkMonitor, DEFAULT_RULES, type MonitorRules } from "./monitor.ts";
 import { RpcChild, type RpcEvent } from "./rpc.ts";
 
@@ -394,6 +395,8 @@ export class SwarmController implements SwarmSource {
 	private checkout: RunResults["checkout"];
 	/** The folder of the members' git wrapper (see gitWrapper), in a git repository. */
 	private gitBin: string | undefined;
+	/** The members' git hooks, and the repository (its common git directory) whose refs they keep. */
+	private gitHooks: { dir: string; common: string } | undefined;
 	/** The run's one shutdown, shared by every caller (swarm_finish, /swarm stop, the time limit). */
 	private ended: Promise<RunResults> | undefined;
 	/** A swarm_finish is being checked or has been accepted: a second call is refused. */
@@ -729,6 +732,9 @@ export class SwarmController implements SwarmSource {
 		if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
 		if (root) {
 			this.gitBin = gitWrapper(this.runDir);
+			const dir = gitHooks(this.runDir);
+			const common = await git(root, "rev-parse", "--git-common-dir");
+			if (dir) this.gitHooks = { dir, common: realpathSync(resolve(root, common)) };
 			// The user's checkout as the run found it, to tell them at the end if anything moved it.
 			const before = await checkoutState(root, `refs/heads/swarm/${this.runId}/`).catch(() => undefined);
 			if (before) this.checkout = { root, before, changes: [] };
@@ -858,8 +864,18 @@ export class SwarmController implements SwarmSource {
 						PI_SWARM_SCRATCH_DIR: realpathSync(scratch),
 					}
 				: {};
+		// Git hooks of the run's, which refuse ref updates the branch rules forbid (see hooks.ts).
+		const hooks = this.gitHooks
+			? {
+					...hookConfig(this.gitHooks.dir, this.opts.env ?? process.env),
+					PI_SWARM_COMMON_DIR: this.gitHooks.common,
+					PI_SWARM_WORKTREE: realpathSync(wt.path),
+					PI_SWARM_SCRATCH_DIR: realpathSync(scratch),
+				}
+			: {};
 		return {
 			...wrapper,
+			...hooks,
 			GIT_DIR: wt.gitDir,
 			GIT_WORK_TREE: wt.path,
 			PI_SWARM_REFS: `swarm/${this.runId}/`,

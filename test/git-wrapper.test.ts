@@ -96,6 +96,14 @@ describe.skipIf(process.platform === "win32")("the members' git wrapper", () => 
 		expect(sh(root, `GIT_DIR=${join(root, ".git")} GIT_WORK_TREE=${root} git rev-parse --show-toplevel`)).toBe(root);
 	});
 
+	it("refuses a branch copy, which no git hook would see, outside nested repositories", () => {
+		for (const flags of ["-C swarm/run/worker-1", "--copy", "-qC swarm/run/worker-1"])
+			expect(() => sh(wt, `git branch ${flags} main`), flags).toThrow();
+		expect(plain(root, "log", "-1", "--format=%s", "main")).toBe("add lib");
+		expect(sh(wt, "git branch --contains HEAD")).toContain("swarm/run/worker-1");
+		expect(sh(join(wt, "vendor", "lib"), "git branch -c main copy && git branch --list copy")).toContain("copy");
+	});
+
 	it("lets a test make and use a repository of its own in the scratch folder", () => {
 		expect(
 			sh(

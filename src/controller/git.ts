@@ -394,7 +394,7 @@ export function checkoutChanges(before: CheckoutState, after: CheckoutState): st
  * scratch folder (a submodule, or a repository a test makes) to the worktree, so this wrapper lifts
  * it there, and for git init and git clone, which make a repository of their own. Elsewhere,
  * including the user's checkout, the pin stays. A program that runs git by its full path keeps
- * the pin too.
+ * the pin too. It also refuses `git branch -c/-C`, which git runs no hook for.
  */
 const GIT_WRAPPER = `#!/bin/sh
 # pi-swarm: git for a swarm member (see gitWrapper in src/controller/git.ts).
@@ -444,6 +444,22 @@ if [ -n "\${PI_SWARM_GIT_DIR:-}" ] && [ "\${GIT_DIR:-}" = "$PI_SWARM_GIT_DIR" ];
 		done
 	fi
 	[ -n "$lift" ] && unset GIT_DIR GIT_WORK_TREE
+	# Git runs no hook for a branch copy, so the run's ref hooks cannot judge one: none here.
+	if [ -z "$lift" ] && [ "$sub" = branch ]; then
+		after=
+		for a in "$@"; do
+			if [ -z "$after" ]; then
+				[ "$a" = branch ] && after=1
+				continue
+			fi
+			case $a in
+			--cop* | -[cC] | -[a-zA-Z]*[cC]*)
+				echo "pi-swarm: refused: git branch $a copies over refs unchecked. Use git branch <name> <start>." >&2
+				exit 1
+				;;
+			esac
+		done
+	fi
 fi
 exec "$PI_SWARM_GIT" "$@"
 `;

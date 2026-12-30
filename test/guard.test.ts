@@ -400,3 +400,119 @@ describe("bashRefusal: the no-git verifier's flow, as its prompt describes it", 
 		expect(existsSync(join(own, "src", "wordcount", "wordcount"))).toBe(false);
 	});
 });
+
+describe("bashRefusal: shared refs, however they are spelled", () => {
+	const team2 = `swarm/${run}/main`;
+	const own = `swarm/${run}/worker-2`;
+
+	it("refuses every way to write a ref outside the run's branches", () => {
+		for (const cmd of [
+			// Recorded (MiniMax-M4, 2026-12-29): a worker made itself an origin/main.
+			`git fetch . ${team2}:refs/remotes/origin/main 2>/dev/null || true`,
+			`git fetch . ${team2}:remotes/origin/main`,
+			"git fetch . +HEAD:refs/tags/v1",
+			"git pull . HEAD:refs/remotes/origin/main",
+			"git push . HEAD:refs/remotes/origin/main",
+			"git push . HEAD:refs/tags/v1",
+			"git push . refs/remotes/origin/main",
+			`git push . 'HEAD:swarm/${run}/*'`,
+			"git push . 'refs/heads/*:refs/heads/*'",
+			"git push . :",
+			"git push . HEAD:$TARGET",
+			"git push . tag v1",
+			"git push . --tags",
+			"git push . --mir",
+			`git push --no-verify . HEAD:${team2}`,
+			`git push --receive-pack=x . HEAD:${team2}`,
+			`git push --repo=${root} HEAD:${own}`,
+			`git push ${root} HEAD:${own}`,
+			`git push origin HEAD:${own}`,
+			"git push",
+			"git push origin",
+			"git fetch",
+			"git fetch origin",
+			"git fetch origin main",
+			"git pull",
+			"git pull origin main",
+			"git fetch --tags .",
+			"git fetch --refmap=+refs/heads/*:refs/remotes/origin/* origin main",
+			"git -c remote.x.url=. -c 'remote.x.fetch=+HEAD:refs/remotes/origin/main' fetch x",
+			"git -c url../.insteadOf=origin push origin HEAD",
+			"git -c core.hooksPath=/dev/null update-ref refs/heads/main HEAD",
+			"git -c alias.u=update-ref u refs/remotes/origin/main HEAD",
+			"git --config-env=alias.u=X u",
+			"git $CMD refs/remotes/origin/main HEAD",
+			"git update-ref refs/remotes/origin/main HEAD",
+			"git update-ref -m refs/heads/x refs/remotes/origin/main HEAD",
+			"git update-ref main HEAD",
+			"git update-ref -d refs/remotes/origin/main",
+			`git update-ref -d refs/heads/${own}`,
+			"git update-ref --std",
+			"git update-ref $REF HEAD",
+			"git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main",
+			"git symbolic-ref -m why HEAD refs/heads/main",
+			"git branch -r -d origin/main",
+			"git branch -rD origin/main",
+			"git branch -qD main",
+			"git branch --del --force main",
+			"git checkout -qBmain",
+			"git switch --force-create=main",
+			"git tag v1",
+			"git tag -f v1 HEAD",
+			"git tag -d v1",
+			"git notes add -m x",
+			"git replace HEAD HEAD~1",
+			"git reflog expire --all",
+			"git filter-branch -- --all",
+			"git send-pack . HEAD:refs/heads/main",
+			"git maintenance run",
+			"git rebase --update-refs HEAD~1",
+			"git rebase -x 'git update-ref refs/remotes/origin/main HEAD' HEAD~1",
+			"git bisect run git update-ref refs/remotes/origin/main HEAD",
+			"git submodule foreach 'git update-ref refs/remotes/origin/main HEAD'",
+			"echo refs/remotes/origin/main | xargs -I{} git update-ref {} HEAD",
+			"find . -maxdepth 0 -exec git update-ref refs/remotes/origin/main HEAD \\;",
+			"sh -c 'git fetch . HEAD:refs/remotes/origin/main'",
+			"GIT_CONFIG_COUNT=0 git update-ref refs/heads/main HEAD",
+			"unset GIT_CONFIG_COUNT; git status",
+			"env -i git update-ref refs/heads/main HEAD",
+			"PI_SWARM_REFS= git status",
+			"export GIT_NAMESPACE=x",
+		]) {
+			expect(refused(cmd), cmd).toMatch(/^Refused:/);
+		}
+	});
+
+	it("refuses writing under the shared git directory by hand", () => {
+		const gitDir = join(root, ".git");
+		mkdirSync(gitDir, { recursive: true });
+		writeFileSync(join(gitDir, "packed-refs"), "x\n");
+		for (const cmd of [
+			`echo abc > ${gitDir}/refs/remotes/origin/main`,
+			`sed -i 's/x/y/' ${gitDir}/packed-refs`,
+			`dd if=/dev/null of=${gitDir}/packed-refs`,
+			`git init -q t && cd t && git push ${root} HEAD:main`,
+		]) {
+			expect(refused(cmd), cmd).toMatch(/^Refused:/);
+		}
+	});
+
+	it("still allows what lands work and reads", () => {
+		for (const cmd of [
+			`git fetch . ${team2}`,
+			`git fetch -q ../worker-1 ${team2}`,
+			"git fetch --refmap= origin main && git log -1 FETCH_HEAD",
+			`git pull --rebase . ${team2}`,
+			`git push -qf . HEAD:${own}`,
+			"git update-ref ORIG_HEAD HEAD",
+			"git tag && git tag -l 'v*' && git tag --contains HEAD",
+			"git notes list && git reflog show",
+			"git -c user.name=x -c core.quotePath=false commit -qm x",
+			"git rebase -x 'npm test' HEAD~1",
+			"git ls-files | xargs git add",
+			"sed -i 's/a/b/' src.txt && sed -i '/^x/d' src.txt",
+		]) {
+			expect(refused(cmd), cmd).toBeUndefined();
+		}
+	});
+});
