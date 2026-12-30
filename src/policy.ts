@@ -125,7 +125,7 @@ function roleModels(
 	for (const [role, id] of Object.entries(raw as Record<string, unknown>)) {
 		if (!MODEL_ROLES.includes(role as (typeof MODEL_ROLES)[number])) {
 			warn(`${source}: models.${role} is not a role (${MODEL_ROLES.join(", ")})`);
-		} else if (typeof id !== "string" || !/^[^/\s]+\/[^/\s]+$/.test(id.trim())) {
+		} else if (typeof id !== "string" || !/^[^/\s]+\/\S+$/.test(id.trim())) {
 			warn(`${source}: models.${role} must be a "provider/model" id`);
 		} else if (role === "coordinator") {
 			warn(`${source}: models.coordinator has no effect: the coordinator is your own session, on its own model`);

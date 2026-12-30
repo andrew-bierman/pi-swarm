@@ -98,6 +98,12 @@ describe("policy", () => {
 			"test: models.coordinator has no effect: the coordinator is your own session, on its own model",
 			"test: models.monitor is not a role (coordinator, worker, verifier)",
 		]);
+		// The provider ends at the first slash: a model id may hold slashes of its own.
+		const slashed = { worker: "ghostcli/ghostcli/claude-sonnet-5-5", verifier: "ghostcli/z-ai/glm-5.3" };
+		expect(applyPolicy({ ...DEFAULT_POLICY }, { models: slashed }, "test", (m) => warnings.push(m)).models).toEqual(
+			slashed,
+		);
+		expect(warnings).toHaveLength(2);
 		const bad: string[] = [];
 		const kept = applyPolicy(
 			{ ...DEFAULT_POLICY },
